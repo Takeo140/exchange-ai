@@ -1,0 +1,22 @@
+DISCLAIMER
+
+Exchange AI (fin-exchange/ and crypto-exchange/) is a sandbox and reference
+implementation published for research and archival purposes.
+
+- It is not a production trading system. It does not guarantee execution,
+  settlement, custody, or the safety of any funds or assets.
+- It does not guarantee compliance with any law or regulation, including
+  securities, commodities, banking, money-transmission, crypto-asset, or
+  market-abuse rules in any jurisdiction.
+- The surveillance, risk-control, and audit components are illustrative
+  prototypes. They are not certified controls and must not be relied upon
+  for regulatory compliance.
+- Nothing in this repository is investment advice, a solicitation, or an
+  offer to buy or sell any security or crypto asset.
+- Connecting any part of this code to a real exchange, ATS/PTS, broker, or
+  crypto venue requires the applicable certification, system risk
+  management, security review, and compliance approval, which are the
+  operator's sole responsibility.
+
+Provided "AS IS" under the Apache License 2.0, without warranty of any kind.
+Use, modify, and redistribute at your own risk.
