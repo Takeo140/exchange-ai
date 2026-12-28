@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>CryptoExchange AI ダッシュボード</title>
+  <style>
+    :root {
+      --bg: #0b1020; --card: #141b33; --border: #253055;
+      --text: #e8eefc; --muted: #98a6cc; --accent: #3b82f6;
+      --green: #10b981; --red: #ef4444; --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", sans-serif; background: var(--bg); color: var(--text); }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+    h1 { font-size: 20px; margin: 0; }
+    .badge { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #1d2a52; color: #93c5fd; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .label { font-size: 12px; color: var(--muted); }
+    .val { font-size: 22px; font-weight: 700; margin-top: 6px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+    button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 9px 14px; font-weight: 600; cursor: pointer; }
+    button.danger { background: var(--red); }
+    button.secondary { background: #263256; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .buy { color: var(--green); font-weight: 700; }
+    .sell { color: var(--red); font-weight: 700; }
+    .hold { color: var(--muted); }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 820px) { .split { grid-template-columns: 1fr; } }
+    input[type="text"] { flex: 1; min-width: 220px; background: #0d1428; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; }
+    pre { white-space: pre-wrap; margin: 10px 0 0; font-size: 13px; color: #cbd5f5; background: #0d1428; padding: 10px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>CryptoExchange AI コントロールパネル</h1>
+      <div class="label">ペーパートレード（安全モード） / AIシグナル・異常検知・リスク管理</div>
+    </div>
+    <span class="badge" id="healthBadge">接続確認中...</span>
+  </header>
+
+  <div class="row">
+    <button onclick="stepPaper()">1ステップ進める (AI売買実行)</button>
+    <button class="secondary" onclick="runBacktest()">バックテスト実行 (BTC/USDT)</button>
+    <button class="secondary" onclick="refreshAll()">最新状態を更新</button>
+    <button class="danger" onclick="toggleKill(true)">キルスイッチ発動</button>
+    <button class="secondary" onclick="toggleKill(false)">キルスイッチ解除</button>
+  </div>
+
+  <div class="grid">
+    <div class="card"><div class="label">総資産 (Equity)</div><div class="val" id="equity">-</div></div>
+    <div class="card"><div class="label">現金残高 (USDT)</div><div class="val" id="cash">-</div></div>
+    <div class="card"><div class="label">最大ドローダウン</div><div class="val" id="dd">-</div></div>
+    <div class="card"><div class="label">キルスイッチ</div><div class="val" id="ks">-</div></div>
+  </div>
+
+  <div class="card" style="margin-bottom:14px">
+    <div class="label" style="margin-bottom:8px">AI運用アシスタント</div>
+    <div class="row" style="margin-bottom:0">
+      <input type="text" id="chatInput" value="現在のリスク状態を教えて" />
+      <button onclick="askAssistant()">質問する</button>
+    </div>
+    <pre id="chatOut">ここにAIアシスタントの回答が表示されます。</pre>
+  </div>
+
+  <div class="split">
+    <div class="card">
+      <div class="label" style="margin-bottom:8px">最新AIシグナル</div>
+      <table><thead><tr><th>銘柄</th><th>判断</th><th>信頼度</th><th>レジーム</th></tr></thead><tbody id="sigBody"></tbody></table>
+    </div>
+    <div class="card">
+      <div class="label" style="margin-bottom:8px">最新異常検知アラート</div>
+      <table><thead><tr><th>銘柄</th><th>種別</th><th>重要度</th><th>スコア</th></tr></thead><tbody id="anomBody"></tbody></table>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:12px">
+    <div class="label" style="margin-bottom:8px">バックテスト結果</div>
+    <pre id="btOut">「バックテスト実行」ボタンで結果を計算します。</pre>
+  </div>
+</div>
+
+<script>
+async function refreshAll() {
+  const h = await fetch('/health').then(r => r.json());
+  document.getElementById('healthBadge').textContent = `OK / v${h.version} (${h.environment})`;
+  const p = await fetch('/api/v1/portfolio').then(r => r.json());
+  document.getElementById('equity').textContent = `${Number(p.portfolio.equity).toLocaleString()} USDT`;
+  document.getElementById('cash').textContent = `${Number(p.portfolio.cash).toLocaleString()} USDT`;
+  document.getElementById('dd').textContent = `${(p.risk.current_drawdown_pct * 100).toFixed(2)}%`;
+  document.getElementById('ks').textContent = p.risk.kill_switch_active ? '発動中' : '正常';
+
+  const s = await fetch('/api/v1/signals?limit=10').then(r => r.json());
+  document.getElementById('sigBody').innerHTML = s.signals.map(x =>
+    `<tr><td>${x.symbol}</td><td class="${x.action.toLowerCase()}">${x.action}</td><td>${(x.confidence*100).toFixed(1)}%</td><td>${x.regime}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="label">まだシグナルはありません</td></tr>';
+
+  const a = await fetch('/api/v1/anomalies?limit=10').then(r => r.json());
+  document.getElementById('anomBody').innerHTML = a.anomalies.map(x =>
+    `<tr><td>${x.symbol}</td><td>${x.alert_type}</td><td>${x.severity}</td><td>${x.score}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="label">異常アラートなし</td></tr>';
+}
+async function stepPaper() {
+  await fetch('/api/v1/paper/step', { method: 'POST' });
+  await refreshAll();
+}
+async function runBacktest() {
+  document.getElementById('btOut').textContent = '実行中...';
+  const res = await fetch('/api/v1/backtest', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({symbol:'BTC/USDT', bars:600, seed:42})
+  }).then(r => r.json());
+  document.getElementById('btOut').textContent = JSON.stringify(res.summary, null, 2);
+}
+async function askAssistant() {
+  const q = document.getElementById('chatInput').value;
+  const res = await fetch('/api/v1/assistant/query', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({query: q})
+  }).then(r => r.json());
+  document.getElementById('chatOut').textContent = res.reply;
+}
+async function toggleKill(active) {
+  await fetch('/api/v1/risk/kill-switch', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({active, reason: active ? 'ダッシュボード手動停止' : '手動解除'})
+  });
+  await refreshAll();
+}
+refreshAll();
+</script>
+</body>
+</html>

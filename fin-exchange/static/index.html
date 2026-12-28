@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>FinExchange AI — 金融・証券取引所コントロールパネル</title>
+  <style>
+    :root { --bg:#090e1a; --card:#12192d; --border:#233052; --text:#ecf2ff; --muted:#93a4cc; --accent:#2563eb; --green:#10b981; --red:#ef4444; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Hiragino Sans",sans-serif; background:var(--bg); color:var(--text); }
+    .wrap { max-width:1180px; margin:0 auto; padding:20px; }
+    header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
+    h1 { margin:0; font-size:20px; }
+    .badge { padding:4px 10px; border-radius:999px; background:#1c294a; color:#93c5fd; font-size:12px; }
+    .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; }
+    button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:8px 13px; font-weight:600; cursor:pointer; }
+    button.sec { background:#233052; }
+    button.danger { background:var(--red); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin-bottom:12px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; }
+    .label { font-size:12px; color:var(--muted); margin-bottom:6px; }
+    .big { font-size:20px; font-weight:700; }
+    table { width:100%; border-collapse:collapse; font-size:12.5px; }
+    th, td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); }
+    pre { white-space:pre-wrap; background:#0c1224; padding:10px; border-radius:8px; font-size:12px; color:#cbd5f5; margin:8px 0 0; overflow:auto; }
+    input, select { background:#0c1224; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:7px 10px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>FinExchange AI — 金融・証券取引所 統合AIデスク</h1>
+      <div class="label">FIFO板マッチング / SEC・MiFID事前審査 / 市場監視 / FIX 4.4 / SHA-256監査チェーン</div>
+    </div>
+    <span class="badge" id="statusBadge">接続確認中...</span>
+  </header>
+
+  <div class="row">
+    <select id="symSelect">
+      <option value="7203.T">7203.T (株式)</option>
+      <option value="9984.T">9984.T (株式)</option>
+      <option value="NK225F">NK225F (先物)</option>
+      <option value="AAPL">AAPL (米国株)</option>
+      <option value="USD/JPY">USD/JPY (FX)</option>
+    </select>
+    <button onclick="stepMarket()">市場1ステップ更新 (AI+監視)</button>
+    <button class="sec" onclick="loadBook()">板情報を更新</button>
+    <button class="sec" onclick="runTwap()">TWAP最適執行試算</button>
+    <button class="sec" onclick="verifyAudit()">監査ログ改ざん検証</button>
+    <button class="danger" onclick="setKill(true)">キルスイッチ発動</button>
+    <button class="sec" onclick="setKill(false)">解除</button>
+  </div>
+
+  <div class="grid">
+    <div class="card"><div class="label">最良気配 (Mid / Spread)</div><div class="big" id="midSpread">-</div><div class="label" id="imbInfo"></div></div>
+    <div class="card"><div class="label">監査ログ整合性 (SHA-256)</div><div class="big" id="auditState">未検証</div><div class="label" id="auditDetail"></div></div>
+    <div class="card"><div class="label">最新AIシグナル件数</div><div class="big" id="sigCount">0</div></div>
+    <div class="card"><div class="label">市場監視アラート件数</div><div class="big" id="alertCount">0</div></div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">L2 板情報（Bids / Asks）</div>
+      <table><thead><tr><th>買い数量</th><th>買い価格</th><th>売り価格</th><th>売り数量</th></tr></thead><tbody id="bookBody"></tbody></table>
+    </div>
+    <div class="card">
+      <div class="label">テスト注文投入（事前審査＋FIX 4.4生成）</div>
+      <div class="row">
+        <select id="ordSide"><option value="BUY">BUY</option><option value="SELL">SELL</option></select>
+        <input id="ordQty" type="number" value="100" style="width:90px" />
+        <input id="ordPrice" type="number" value="2851" style="width:110px" />
+        <button onclick="submitOrder()">注文送信</button>
+      </div>
+      <pre id="fixOut">ここにFIX 4.4メッセージと審査結果が表示されます。</pre>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label">最新監視アラート</div>
+      <table><thead><tr><th>銘柄</th><th>種別</th><th>重要度</th><th>参照規制</th></tr></thead><tbody id="alertBody"></tbody></table>
+    </div>
+    <div class="card">
+      <div class="label">AI運用アシスタント</div>
+      <div class="row">
+        <input id="askInput" value="監査ログを検証して" style="flex:1" />
+        <button onclick="askAI()">質問</button>
+      </div>
+      <pre id="askOut">質問を入力してください。</pre>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label">TWAP最適執行プラン / その他出力</div>
+    <pre id="miscOut">「TWAP最適執行試算」ボタンで市場インパクトと分割執行計画を表示します。</pre>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+async function loadHealth(){
+  const h = await fetch('/health').then(r=>r.json());
+  $('statusBadge').textContent = `OK / v${h.version} (${h.environment})`;
+}
+async function loadBook(){
+  const sym = $('symSelect').value;
+  const d = await fetch(`/api/v1/orderbook/${encodeURIComponent(sym)}`).then(r=>r.json());
+  $('midSpread').textContent = `${d.mid_price} / ${d.spread_bps} bps`;
+  $('imbInfo').textContent = `板偏り: ${d.imbalance} / 取消率: ${(d.cancel_ratio*100).toFixed(1)}% / SMP抑止: ${d.smp_blocked_count}`;
+  if(d.best_ask) $('ordPrice').value = d.best_ask;
+  const rows = [];
+  for(let i=0;i<5;i++){
+    const b = d.bids[i] || {quantity:'',price:''};
+    const a = d.asks[i] || {quantity:'',price:''};
+    rows.push(`<tr><td>${b.quantity}</td><td style="color:#10b981">${b.price}</td><td style="color:#ef4444">${a.price}</td><td>${a.quantity}</td></tr>`);
+  }
+  $('bookBody').innerHTML = rows.join('');
+}
+async function refreshLists(){
+  const s = await fetch('/api/v1/signals?limit=20').then(r=>r.json());
+  $('sigCount').textContent = s.signals.length;
+  const a = await fetch('/api/v1/surveillance/alerts?limit=10').then(r=>r.json());
+  $('alertCount').textContent = a.alerts.length;
+  $('alertBody').innerHTML = a.alerts.map(x=>`<tr><td>${x.symbol}</td><td>${x.alert_type}</td><td>${x.severity}</td><td>${x.regulation_ref}</td></tr>`).join('') || '<tr><td colspan="4" class="label">アラートなし</td></tr>';
+}
+async function stepMarket(){ await fetch('/api/v1/market/step',{method:'POST'}); await refreshLists(); }
+async function submitOrder(){
+  const res = await fetch('/api/v1/orders',{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({symbol:$('symSelect').value, side:$('ordSide').value, order_type:'LIMIT', quantity:Number($('ordQty').value), price:Number($('ordPrice').value)})
+  }).then(r=>r.json());
+  $('fixOut').textContent = `Status: ${res.order.status} (${res.order.reason})\nIN : ${res.fix_in}\nOUT: ${res.fix_out}`;
+  await loadBook();
+}
+async function runTwap(){
+  const res = await fetch('/api/v1/execution/twap',{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({symbol:$('symSelect').value, side:'BUY', total_quantity:10000, duration_minutes:60, slices:6})
+  }).then(r=>r.json());
+  $('miscOut').textContent = JSON.stringify(res,null,2);
+}
+async function verifyAudit(){
+  const res = await fetch('/api/v1/audit/verify').then(r=>r.json());
+  $('auditState').textContent = res.valid ? '正常 (改ざんなし)' : '警告 (不整合)';
+  $('auditDetail').textContent = `レコード数: ${res.records} / ${res.detail}`;
+}
+async function askAI(){
+  const res = await fetch('/api/v1/assistant/query',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query:$('askInput').value})}).then(r=>r.json());
+  $('askOut').textContent = res.reply;
+}
+async function setKill(active){
+  const res = await fetch('/api/v1/risk/kill-switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({active,reason:'ダッシュボード操作'})}).then(r=>r.json());
+  $('miscOut').textContent = JSON.stringify(res,null,2);
+}
+$('symSelect').addEventListener('change', loadBook);
+loadHealth(); loadBook(); refreshLists(); verifyAudit();
+</script>
+</body>
+</html>
