@@ -1,4 +1,8 @@
-"""取引所監視・コンプライアンス異常検知エンジン。"""
+"""取引所監視・コンプライアンス異常検知エンジン v2.0。
+
+価格急変・出来高スパイク・スプレッド異常・板偏り・ウォッシュトレードに加え、
+資金調達率（Funding Rate）異常・取引所間乖離（裁定/異常値）検知に対応。
+"""
 
 from __future__ import annotations
 
@@ -11,8 +15,6 @@ from .models import AlertSeverity, AnomalyAlert
 
 
 class AnomalyDetector:
-    """急変・パンプ＆ダンプ・スプーフィング疑い・自己取引(ウォッシュトレード)を検知。"""
-
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
@@ -26,7 +28,6 @@ class AnomalyDetector:
         ob_imb = float(row.get("ob_imbalance", 0.0))
         ret_1 = float(row.get("ret_1", 0.0))
 
-        # 1. フラッシュクラッシュ / 異常価格スパイク
         if abs(ret_z) >= self.settings.anomaly_return_z_threshold:
             severity = AlertSeverity.CRITICAL if abs(ret_z) >= 5.0 else AlertSeverity.WARNING
             direction = "急落" if ret_z < 0 else "急騰"
@@ -42,7 +43,6 @@ class AnomalyDetector:
                 )
             )
 
-        # 2. 出来高急増（パンプ＆ダンプ / 大口執行疑い）
         if vol_z >= self.settings.anomaly_volume_z_threshold:
             severity = AlertSeverity.CRITICAL if vol_z >= 6.0 else AlertSeverity.WARNING
             alerts.append(
@@ -57,7 +57,6 @@ class AnomalyDetector:
                 )
             )
 
-        # 3. 流動性枯渇・スプレッド異常拡大
         if spread_bps >= self.settings.anomaly_spread_bps_threshold:
             severity = AlertSeverity.CRITICAL if spread_bps >= 90.0 else AlertSeverity.WARNING
             alerts.append(
@@ -72,7 +71,6 @@ class AnomalyDetector:
                 )
             )
 
-        # 4. 板インバランス極端化（スプーフィング・見せ板疑い）
         if abs(ob_imb) >= self.settings.anomaly_imbalance_threshold:
             alerts.append(
                 AnomalyAlert(
@@ -88,8 +86,47 @@ class AnomalyDetector:
 
         return alerts
 
+    def detect_funding_squeeze(self, timestamp: str, symbol: str, funding_rate_8h: float, threshold: float = 0.0015) -> List[AnomalyAlert]:
+        """無期限先物 Funding Rate 極端化によるショート/ロングスクイーズ予兆を検知。"""
+        if abs(funding_rate_8h) < threshold:
+            return []
+        side = "ロング過熱(下押し注意)" if funding_rate_8h > 0 else "ショート過熱(踏み上げ注意)"
+        return [
+            AnomalyAlert(
+                timestamp=timestamp,
+                symbol=symbol,
+                alert_type="FUNDING_RATE_EXTREME",
+                severity=AlertSeverity.CRITICAL if abs(funding_rate_8h) >= threshold * 2 else AlertSeverity.WARNING,
+                score=round(abs(funding_rate_8h) * 10_000, 2),
+                description=f"{symbol} 資金調達率異常 ({funding_rate_8h:+.4%}) — {side}",
+                metrics={"funding_rate_8h": funding_rate_8h},
+            )
+        ]
+
+    def detect_cross_venue_dislocation(self, timestamp: str, symbol: str, venue_prices: Dict[str, float], bps_threshold: float = 50.0) -> List[AnomalyAlert]:
+        """複数取引所間の価格乖離（オラクル異常 / 裁定機会）を検知。"""
+        if len(venue_prices) < 2:
+            return []
+        vals = list(venue_prices.values())
+        mid = sum(vals) / len(vals)
+        if mid <= 0:
+            return []
+        spread_bps = (max(vals) - min(vals)) / mid * 10_000.0
+        if spread_bps < bps_threshold:
+            return []
+        return [
+            AnomalyAlert(
+                timestamp=timestamp,
+                symbol=symbol,
+                alert_type="CROSS_VENUE_DISLOCATION",
+                severity=AlertSeverity.CRITICAL if spread_bps >= bps_threshold * 2 else AlertSeverity.WARNING,
+                score=round(spread_bps, 2),
+                description=f"{symbol} 取引所間価格乖離 {spread_bps:.1f} bps を検知",
+                metrics={"dislocation_bps": round(spread_bps, 2)},
+            )
+        ]
+
     def detect_wash_trades(self, trades: List[Dict[str, object]]) -> List[AnomalyAlert]:
-        """同一ユーザー間または同一価格・極短時間の往復約定をウォッシュトレード疑いとして検出。"""
         alerts: List[AnomalyAlert] = []
         for tr in trades:
             buyer = str(tr.get("buyer_id", ""))

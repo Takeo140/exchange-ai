@@ -1,4 +1,4 @@
-"""FinExchange AI FastAPI サーバー。板マッチング・監視・リスク審査・FIX・TWAP・監査ログ検証API。"""
+"""FinExchange AI FastAPI サーバー v2.0（板寄せ・VWAP・ストレス検証・FIX取消・監査チェーン）。"""
 
 from __future__ import annotations
 
@@ -16,9 +16,9 @@ from fin_exchange_ai.assistant import FinExchangeAssistant
 from fin_exchange_ai.backtest import run_backtest
 from fin_exchange_ai.config import DEFAULT_INSTRUMENTS, Settings
 from fin_exchange_ai.features import compute_features
-from fin_exchange_ai.fix_protocol import encode_execution_report, encode_new_order_single
+from fin_exchange_ai.fix_protocol import encode_cancel_request, encode_execution_report, encode_new_order_single
 from fin_exchange_ai.market_data import generate_market_data
-from fin_exchange_ai.models import Order, OrderType, Side
+from fin_exchange_ai.models import Order, OrderStatus, OrderType, Side
 from fin_exchange_ai.orderbook import OrderBook, seed_demo_orderbook
 from fin_exchange_ai.risk_controls import PreTradeRiskEngine
 from fin_exchange_ai.storage import AuditStorage
@@ -34,12 +34,23 @@ class SubmitOrderRequest(BaseModel):
     price: float = Field(..., gt=0)
 
 
-class TwapRequest(BaseModel):
+class CancelOrderRequest(BaseModel):
+    order_id: str
+    symbol: str = "7203.T"
+    side: Side = Side.BUY
+
+
+class ExecPlanRequest(BaseModel):
     symbol: str = "7203.T"
     side: Side = Side.BUY
     total_quantity: float = Field(..., gt=0)
     duration_minutes: int = Field(default=60, ge=5, le=480)
-    slices: int = Field(default=6, ge=1, le=60)
+    slices: int = Field(default=6, ge=2, le=60)
+
+
+class StressRequest(BaseModel):
+    equity: float = Field(default=100_000_000.0, gt=0)
+    gross_exposure: float = Field(default=60_000_000.0, ge=0)
 
 
 class BacktestRequest(BaseModel):
@@ -70,23 +81,20 @@ class RuntimeState:
 
         for i, sym in enumerate(self.settings.symbols):
             spec = DEFAULT_INSTRUMENTS.get(sym)
-            ref_p = spec.base_price if spec else 1_000.0
-            tick = spec.tick_size if spec else 1.0
-            lot = spec.lot_size if spec else 100.0
-            self.books[sym] = seed_demo_orderbook(sym, ref_p, tick, lot)
-            df = generate_market_data(sym, bars=600, seed=100 + i)
-            feat = compute_features(df)
+            self.books[sym] = seed_demo_orderbook(
+                sym, spec.base_price if spec else 1_000.0, spec.tick_size if spec else 1.0, spec.lot_size if spec else 100.0
+            )
+            feat = compute_features(generate_market_data(sym, bars=600, seed=100 + i))
             self.market_dfs[sym] = feat
             if i == 0:
                 self.ai.train(feat.iloc[:190])
 
         self.assistant = FinExchangeAssistant(self.risk, self.storage, self.books)
-        self.storage.append_audit("SYSTEM", "FinExchange AI ランタイム起動", {"symbols": self.settings.symbols})
+        self.storage.append_audit("SYSTEM", "FinExchange AI v2.0 ランタイム起動", {"symbols": self.settings.symbols})
 
     def step_market(self) -> Dict[str, object]:
         self.cursor += 1
-        sigs: List[Dict[str, object]] = []
-        alerts_out: List[Dict[str, object]] = []
+        sigs, alerts_out = [], []
         for sym, feat in self.market_dfs.items():
             if self.cursor >= len(feat):
                 self.cursor = 200
@@ -97,33 +105,22 @@ class RuntimeState:
             for alert in self.surveillance.inspect_bar(row):
                 self.storage.save_alert(alert)
                 alerts_out.append(alert.to_dict())
-        return {"cursor": self.cursor, "signals": sigs, "alerts": alerts_out}
+        return {"cursor": self.cursor, "explain": self.ai.last_explain, "signals": sigs, "alerts": alerts_out}
 
 
 def create_app(settings: Optional[Settings] = None) -> FastAPI:
-    app = FastAPI(
-        title="FinExchange AI API",
-        version=__version__,
-        description="金融・証券取引所向け AI プラットフォーム（板マッチング・市場監視・SEC/MiFIDリスク審査・FIX・監査ログ）",
-    )
+    app = FastAPI(title="FinExchange AI API v2.0", version=__version__)
     rt = RuntimeState(settings)
     app.state.runtime = rt
     static_index = Path(__file__).resolve().parent.parent / "static" / "index.html"
 
     @app.get("/")
     def index():
-        if static_index.exists():
-            return FileResponse(static_index)
-        return {"service": "FinExchange AI", "version": __version__}
+        return FileResponse(static_index) if static_index.exists() else {"service": "FinExchange AI", "version": __version__}
 
     @app.get("/health")
     def health():
-        return {
-            "status": "ok",
-            "version": __version__,
-            "environment": rt.settings.environment,
-            "live_routing_enabled": rt.settings.live_routing_enabled,
-        }
+        return {"status": "ok", "version": __version__, "environment": rt.settings.environment, "live_routing_enabled": rt.settings.live_routing_enabled}
 
     @app.get("/api/v1/instruments")
     def list_instruments():
@@ -136,52 +133,55 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"銘柄が見つかりません: {symbol}")
         return book.depth(levels=min(max(levels, 1), 10))
 
+    @app.get("/api/v1/auction/solve/{symbol:path}")
+    def solve_auction(symbol: str):
+        book = rt.books.get(symbol)
+        if not book:
+            raise HTTPException(status_code=404, detail=f"銘柄が見つかりません: {symbol}")
+        return book.solve_call_auction()
+
     @app.post("/api/v1/orders")
     def submit_order(req: SubmitOrderRequest):
         book = rt.books.get(req.symbol)
         if not book:
             raise HTTPException(status_code=404, detail=f"銘柄が見つかりません: {req.symbol}")
         ref_price = book.mid_price() or req.price
-        ok, reason = rt.risk.check_pre_trade_order(
-            req.symbol, req.side, req.quantity, req.price, ref_price, rt.settings.initial_cash
-        )
+        ok, reason = rt.risk.check_pre_trade_order(req.symbol, req.side, req.quantity, req.price, ref_price, rt.settings.initial_cash)
         order = Order(
-            order_id=f"ORD-{uuid.uuid4().hex[:10].upper()}",
-            client_id=req.client_id,
-            symbol=req.symbol,
-            side=req.side,
-            order_type=req.order_type,
-            quantity=req.quantity,
-            price=req.price,
-            reason=reason,
+            order_id=f"ORD-{uuid.uuid4().hex[:10].upper()}", client_id=req.client_id,
+            symbol=req.symbol, side=req.side, order_type=req.order_type,
+            quantity=req.quantity, price=req.price, reason=reason,
         )
         fix_in = encode_new_order_single(order)
         if not ok:
-            from fin_exchange_ai.models import OrderStatus
-
             order.status = OrderStatus.REJECTED
             rt.storage.save_order(order)
             return {"order": order.to_dict(), "fills": [], "fix_in": fix_in, "fix_out": encode_execution_report(order)}
-
         updated, fills = book.submit_order(order)
         rt.storage.save_order(updated)
-        return {
-            "order": updated.to_dict(),
-            "fills": [f.to_dict() for f in fills],
-            "fix_in": fix_in,
-            "fix_out": encode_execution_report(updated),
-            "book_depth": book.depth(5),
-        }
+        return {"order": updated.to_dict(), "fills": [f.to_dict() for f in fills], "fix_in": fix_in, "fix_out": encode_execution_report(updated), "book_depth": book.depth(5)}
+
+    @app.post("/api/v1/fix/cancel")
+    def cancel_order(req: CancelOrderRequest):
+        book = rt.books.get(req.symbol)
+        if not book:
+            raise HTTPException(status_code=404, detail=f"銘柄が見つかりません: {req.symbol}")
+        removed = book.cancel_order(req.order_id)
+        fix_msg = encode_cancel_request(req.order_id, f"CXL-{uuid.uuid4().hex[:8].upper()}", req.symbol, req.side)
+        rt.storage.append_audit("CANCEL", f"{req.symbol} order={req.order_id} removed={removed}")
+        return {"cancelled": removed, "fix_cancel_request": fix_msg}
 
     @app.post("/api/v1/execution/twap")
-    def plan_twap(req: TwapRequest):
-        return ExecutionPlanner.plan_twap(
-            symbol=req.symbol,
-            side=req.side.value,
-            total_quantity=req.total_quantity,
-            duration_minutes=req.duration_minutes,
-            slices=req.slices,
-        )
+    def plan_twap(req: ExecPlanRequest):
+        return ExecutionPlanner.plan_twap(req.symbol, req.side.value, req.total_quantity, req.duration_minutes, req.slices)
+
+    @app.post("/api/v1/execution/vwap")
+    def plan_vwap(req: ExecPlanRequest):
+        return ExecutionPlanner.plan_vwap(req.symbol, req.side.value, req.total_quantity, req.duration_minutes, req.slices)
+
+    @app.post("/api/v1/risk/stress-test")
+    def stress_test(req: StressRequest):
+        return {"scenarios": rt.risk.run_stress_scenarios(req.equity, req.gross_exposure)}
 
     @app.post("/api/v1/market/step")
     def market_step():
@@ -195,6 +195,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def list_signals(limit: int = 20):
         return {"signals": rt.storage.list_signals(limit=min(max(limit, 1), 200))}
 
+    @app.get("/api/v1/explain/latest")
+    def explain_latest():
+        return {"explain": rt.ai.last_explain}
+
     @app.get("/api/v1/audit/verify")
     def verify_audit():
         ok, count, msg = rt.storage.verify_audit_chain()
@@ -202,9 +206,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.post("/api/v1/backtest")
     def run_bt(req: BacktestRequest):
-        df = generate_market_data(req.symbol, bars=req.bars, seed=req.seed)
-        report, _, alerts = run_backtest(df, rt.settings, export_dir=rt.settings.output_dir)
-        rt.storage.append_audit("BACKTEST", f"{req.symbol} バックテスト実行", report.to_dict())
+        report, _, alerts = run_backtest(generate_market_data(req.symbol, bars=req.bars, seed=req.seed), rt.settings, export_dir=rt.settings.output_dir)
+        rt.storage.append_audit("BACKTEST", f"{req.symbol} v2.0 バックテスト実行", report.to_dict())
         return {"report": report.to_dict(), "recent_alerts": alerts[-5:]}
 
     @app.post("/api/v1/assistant/query")

@@ -1,11 +1,11 @@
-"""FastAPI REST API サーバー。ダッシュボード配信・バックテスト・紙取引・AIアシスタントを提供。"""
+"""FastAPI REST API サーバー v2.0。3モデルアンサンブル説明・VaR/CVaR・モンテカルロ検証対応。"""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -13,7 +13,7 @@ from crypto_exchange_ai import __version__
 from crypto_exchange_ai.ai_engine import AIEngine
 from crypto_exchange_ai.anomaly_detector import AnomalyDetector
 from crypto_exchange_ai.assistant import ExchangeAssistant
-from crypto_exchange_ai.backtest import run_backtest
+from crypto_exchange_ai.backtest import run_backtest, run_monte_carlo_stress
 from crypto_exchange_ai.config import Settings
 from crypto_exchange_ai.execution import PaperBroker
 from crypto_exchange_ai.features import compute_features
@@ -28,6 +28,7 @@ class BacktestRequest(BaseModel):
     bars: int = Field(default=600, ge=150, le=5000)
     seed: int = 42
     train_ratio: float = Field(default=0.45, ge=0.2, le=0.8)
+    retrain_every_bars: int = Field(default=120, ge=0, le=1000)
 
 
 class AssistantQueryRequest(BaseModel):
@@ -40,8 +41,6 @@ class KillSwitchRequest(BaseModel):
 
 
 class ExchangeRuntime:
-    """APIプロセス内の共有ランタイム状態。"""
-
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or Settings.from_env()
         self.storage = Storage(self.settings.db_path)
@@ -53,8 +52,9 @@ class ExchangeRuntime:
         self.mark_prices: Dict[str, float] = {}
         self.cursor: int = 220
         self.market_dfs: Dict[str, object] = {}
+        self.equity_history: List[float] = [self.settings.initial_cash]
+        self.return_history: List[float] = []
 
-        # 初期データ準備＆モデル学習
         for idx, sym in enumerate(self.settings.symbols):
             raw = generate_synthetic_market_data(symbol=sym, bars=700, seed=42 + idx)
             feat = compute_features(raw)
@@ -65,16 +65,13 @@ class ExchangeRuntime:
 
     def step(self) -> Dict[str, object]:
         self.cursor += 1
-        executed_orders = []
-        signals_out = []
-        anomalies_out = []
+        executed_orders, signals_out, anomalies_out = [], [], []
 
         for sym, feat in self.market_dfs.items():
             if self.cursor >= len(feat):
                 self.cursor = 220
             row = feat.iloc[self.cursor]
-            price = float(row["close"])
-            ts = str(row["timestamp"])
+            price, ts = float(row["close"]), str(row["timestamp"])
             self.mark_prices[sym] = price
 
             alerts = self.detector.inspect_bar(row)
@@ -88,7 +85,7 @@ class ExchangeRuntime:
 
             eq = self.broker.total_equity(self.mark_prices)
             exp = self.broker.total_exposure_notional(self.mark_prices)
-            self.risk.update_equity(eq, exp)
+            self.risk.update_equity(eq, exp, self.return_history[-90:])
 
             pos = self.broker.get_position(sym)
             critical = any(a.severity.value == "CRITICAL" for a in alerts)
@@ -98,21 +95,26 @@ class ExchangeRuntime:
                 ok, _ = self.risk.validate_order(sym, Side.BUY, qty, price, eq, pos.quantity)
                 if ok and qty > 0:
                     order = self.broker.execute_market_order(
-                        ts, sym, Side.BUY, qty, price, sig.stop_loss, sig.take_profit, f"AI_BUY({sig.confidence:.2f})"
+                        ts, sym, Side.BUY, qty, price, sig.stop_loss, sig.take_profit, f"AI_BUY_v2({sig.confidence:.2f})"
                     )
                     self.storage.save_order(order)
                     executed_orders.append(order.to_dict())
             elif sig.action == SignalAction.SELL and pos.quantity > 0:
-                order = self.broker.execute_market_order(
-                    ts, sym, Side.SELL, pos.quantity, price, reason=f"AI_SELL({sig.confidence:.2f})"
-                )
+                order = self.broker.execute_market_order(ts, sym, Side.SELL, pos.quantity, price, reason=f"AI_SELL_v2({sig.confidence:.2f})")
                 self.storage.save_order(order)
                 executed_orders.append(order.to_dict())
+
+        eq_end = self.broker.total_equity(self.mark_prices)
+        prev = self.equity_history[-1]
+        if prev > 0:
+            self.return_history.append((eq_end - prev) / prev)
+        self.equity_history.append(eq_end)
 
         return {
             "cursor": self.cursor,
             "portfolio": self.broker.snapshot(self.mark_prices),
-            "risk": self.risk.status.to_dict(),
+            "risk": self.risk.extended_status(),
+            "explain": self.ai.last_model_breakdown,
             "signals": signals_out,
             "anomalies": anomalies_out,
             "orders": executed_orders,
@@ -120,38 +122,30 @@ class ExchangeRuntime:
 
 
 def create_app(settings: Optional[Settings] = None) -> FastAPI:
-    app = FastAPI(
-        title="CryptoExchange AI API",
-        version=__version__,
-        description="暗号資産取引所向け AI シグナル生成・異常検知・リスク管理・ペーパートレード API",
-    )
+    app = FastAPI(title="CryptoExchange AI API v2.0", version=__version__)
     runtime = ExchangeRuntime(settings)
     app.state.runtime = runtime
-
     static_index = Path(__file__).resolve().parent.parent / "static" / "index.html"
 
     @app.get("/")
     def index():
-        if static_index.exists():
-            return FileResponse(static_index)
-        return {"service": "CryptoExchange AI", "version": __version__, "docs": "/docs"}
+        return FileResponse(static_index) if static_index.exists() else {"service": "CryptoExchange AI", "version": __version__}
 
     @app.get("/health")
     def health():
-        return {
-            "status": "ok",
-            "version": __version__,
-            "environment": runtime.settings.environment,
-            "live_trading_enabled": runtime.settings.live_trading_enabled,
-        }
+        return {"status": "ok", "version": __version__, "environment": runtime.settings.environment, "live_trading_enabled": runtime.settings.live_trading_enabled}
 
     @app.get("/api/v1/portfolio")
     def get_portfolio():
-        return {
-            "portfolio": runtime.broker.snapshot(runtime.mark_prices),
-            "risk": runtime.risk.status.to_dict(),
-            "mark_prices": runtime.mark_prices,
-        }
+        return {"portfolio": runtime.broker.snapshot(runtime.mark_prices), "risk": runtime.risk.extended_status(), "mark_prices": runtime.mark_prices}
+
+    @app.get("/api/v1/explain/latest")
+    def explain_latest():
+        return {"explain": runtime.ai.last_model_breakdown}
+
+    @app.get("/api/v1/risk/metrics")
+    def risk_metrics():
+        return {"risk": runtime.risk.extended_status()}
 
     @app.get("/api/v1/signals")
     def get_signals(limit: int = 30):
@@ -172,11 +166,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.post("/api/v1/backtest")
     def run_backtest_endpoint(req: BacktestRequest):
         df = generate_synthetic_market_data(symbol=req.symbol, bars=req.bars, seed=req.seed)
-        summary, _, anomalies = run_backtest(
-            df, runtime.settings, train_ratio=req.train_ratio, export_dir=runtime.settings.output_dir
+        summary, eq_df, anomalies = run_backtest(
+            df, runtime.settings, train_ratio=req.train_ratio, retrain_every_bars=req.retrain_every_bars, export_dir=runtime.settings.output_dir
         )
-        runtime.storage.log_audit("BACKTEST", f"{req.symbol} バックテスト完了", summary.to_dict())
-        return {"summary": summary.to_dict(), "recent_anomalies": anomalies[-5:]}
+        stress = run_monte_carlo_stress(eq_df["equity"].pct_change().fillna(0.0).to_numpy(), runtime.settings.initial_cash)
+        runtime.storage.log_audit("BACKTEST", f"{req.symbol} v2.0 バックテスト完了", summary.to_dict())
+        return {"summary": summary.to_dict(), "stress_test": stress, "recent_anomalies": anomalies[-5:]}
 
     @app.post("/api/v1/assistant/query")
     def assistant_query(req: AssistantQueryRequest):
@@ -190,7 +185,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         else:
             runtime.risk.release_kill_switch()
             runtime.storage.log_audit("RISK", "キルスイッチ解除")
-        return {"risk": runtime.risk.status.to_dict()}
+        return {"risk": runtime.risk.extended_status()}
 
     @app.on_event("shutdown")
     def on_shutdown():

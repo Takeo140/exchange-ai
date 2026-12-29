@@ -1,27 +1,27 @@
-# FinExchange AI v1.0.0
+# FinExchange AI v2.0.0 (Institutional Edition)
 
 An integrated AI platform prototype for financial exchanges (securities,
 equities, futures, FX, crypto). Runs on `numpy` / `pandas` / `fastapi` /
 `uvicorn` only, with no paid API keys or heavyweight ML libraries.
 
-## Features
+## v2.0 highlights
 
-- **Multi-asset config**: tick size, lot, price limits, and fees for Japanese
-  equities, index futures, US equities, FX, and crypto in one place
-- **FIFO matching engine**: price-time priority (LIMIT / MARKET / IOC / FOK)
-  with self-match prevention, L2 depth, spread, book imbalance, cancel rate
-- **FIX 4.4 gateway**: lightweight NewOrderSingle / ExecutionReport codec
-- **AI prediction and optimal execution**: pure-NumPy L2 logistic regression,
-  regime detection, Almgren-Chriss-style TWAP scheduling and impact estimate
-- **Market surveillance**: price-limit proximity, spoofing, wash trades,
-  volume spikes, liquidity depletion, with regulatory references
-- **Pre-trade risk controls**: fat-finger price bands, max notional, price
-  limits, 95% VaR / ES, kill switch
+- **Ensemble AI with explanations**: pure-NumPy L2 logistic regression plus a
+  one-hidden-layer MLP, with feature attribution (SHAP-style approximation)
+- **Optimal execution**: TWAP and U-shaped VWAP scheduling, Almgren-Chriss-style
+  temporary and permanent market-impact estimates
+- **FIFO book, call auction, mass cancel**: LIMIT / MARKET / IOC / FOK,
+  self-match prevention, call-auction equilibrium price, `mass_cancel_client`
+- **FIX 4.4**: NewOrderSingle, ExecutionReport, OrderCancelRequest, Tag 10
+  checksum verification
+- **Surveillance v2.0**: price limits, spoofing, wash trades, plus momentum
+  ignition and mark-the-close detection
+- **Stress-scenario risk review**: fat-finger checks and 95% VaR/ES in the
+  spirit of SEC 15c3-5 / MiFID II, plus a shock-scenario stress-test API
 - **Tamper-evident audit log**: SQLite with SHA-256 hash chain and full
   integrity verification API
-- **Backtesting**: walk-forward evaluation with train/test separation
-- **FastAPI and web dashboard**: book display, order entry, FIX messages,
-  TWAP estimates, audit verification, AI assistant
+- **FastAPI v2.0**: auction, VWAP, FIX cancel, stress-test, and explanation
+  endpoints, with a web dashboard
 
 ## Quick start
 

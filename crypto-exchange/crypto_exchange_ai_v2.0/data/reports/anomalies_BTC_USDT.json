@@ -1,0 +1,136 @@
+[
+  {
+    "timestamp": "2026-01-12T06:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "PRICE_SHOCK",
+    "severity": "WARNING",
+    "score": 4.68,
+    "description": "BTC/USDT で異常な急落を検知 (ret=-8.28%, z=-4.68)",
+    "metrics": {
+      "ret_1": -0.08277,
+      "ret_z": -4.68
+    }
+  },
+  {
+    "timestamp": "2026-01-12T06:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "VOLUME_BURST",
+    "severity": "WARNING",
+    "score": 5.67,
+    "description": "BTC/USDT で異常な出来高急増を検知 (vol_z=5.67)",
+    "metrics": {
+      "vol_z": 5.67
+    }
+  },
+  {
+    "timestamp": "2026-01-12T06:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "SPREAD_EXPANSION",
+    "severity": "CRITICAL",
+    "score": 95.0,
+    "description": "BTC/USDT のスプレッドが異常拡大 (95.0 bps)",
+    "metrics": {
+      "spread_bps": 95.0
+    }
+  },
+  {
+    "timestamp": "2026-01-12T06:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "ORDERBOOK_SPOOFING_RISK",
+    "severity": "WARNING",
+    "score": 0.88,
+    "description": "BTC/USDT で極端な板偏りを検知 (imbalance=-0.88)",
+    "metrics": {
+      "ob_imbalance": -0.88
+    }
+  },
+  {
+    "timestamp": "2026-01-16T05:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "VOLUME_BURST",
+    "severity": "WARNING",
+    "score": 3.55,
+    "description": "BTC/USDT で異常な出来高急増を検知 (vol_z=3.55)",
+    "metrics": {
+      "vol_z": 3.55
+    }
+  },
+  {
+    "timestamp": "2026-01-16T07:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "VOLUME_BURST",
+    "severity": "WARNING",
+    "score": 3.59,
+    "description": "BTC/USDT で異常な出来高急増を検知 (vol_z=3.59)",
+    "metrics": {
+      "vol_z": 3.59
+    }
+  },
+  {
+    "timestamp": "2026-01-18T08:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "VOLUME_BURST",
+    "severity": "WARNING",
+    "score": 3.52,
+    "description": "BTC/USDT で異常な出来高急増を検知 (vol_z=3.52)",
+    "metrics": {
+      "vol_z": 3.52
+    }
+  },
+  {
+    "timestamp": "2026-01-20T12:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "PRICE_SHOCK",
+    "severity": "CRITICAL",
+    "score": 5.52,
+    "description": "BTC/USDT で異常な急騰を検知 (ret=+7.58%, z=+5.52)",
+    "metrics": {
+      "ret_1": 0.07577,
+      "ret_z": 5.52
+    }
+  },
+  {
+    "timestamp": "2026-01-20T12:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "VOLUME_BURST",
+    "severity": "WARNING",
+    "score": 5.92,
+    "description": "BTC/USDT で異常な出来高急増を検知 (vol_z=5.92)",
+    "metrics": {
+      "vol_z": 5.92
+    }
+  },
+  {
+    "timestamp": "2026-01-20T12:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "SPREAD_EXPANSION",
+    "severity": "WARNING",
+    "score": 75.0,
+    "description": "BTC/USDT のスプレッドが異常拡大 (75.0 bps)",
+    "metrics": {
+      "spread_bps": 75.0
+    }
+  },
+  {
+    "timestamp": "2026-01-20T12:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "ORDERBOOK_SPOOFING_RISK",
+    "severity": "WARNING",
+    "score": 0.88,
+    "description": "BTC/USDT で極端な板偏りを検知 (imbalance=+0.88)",
+    "metrics": {
+      "ob_imbalance": 0.88
+    }
+  },
+  {
+    "timestamp": "2026-01-23T21:00:00+00:00",
+    "symbol": "BTC/USDT",
+    "alert_type": "VOLUME_BURST",
+    "severity": "WARNING",
+    "score": 4.48,
+    "description": "BTC/USDT で異常な出来高急増を検知 (vol_z=4.48)",
+    "metrics": {
+      "vol_z": 4.48
+    }
+  }
+]

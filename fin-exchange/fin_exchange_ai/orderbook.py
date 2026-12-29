@@ -1,9 +1,9 @@
-"""価格時間優先（FIFO）の板マッチングエンジン＆自己約定防止（SMP）。"""
+"""価格時間優先（FIFO）マッチングエンジン・自己約定防止（SMP）・板寄せ（Call Auction）v2.0。"""
 
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Dict, List, Tuple
 
 from .models import Order, OrderStatus, OrderType, Side, TradeFill, utc_now_iso
@@ -16,13 +16,11 @@ class BookOrder:
 
 
 class OrderBook:
-    """単一銘柄のL2板および価格時間優先マッチングエンジン。"""
-
     def __init__(self, symbol: str, self_match_prevention: bool = True) -> None:
         self.symbol = symbol
         self.self_match_prevention = self_match_prevention
-        self.bids: List[BookOrder] = []  # 買い（価格降順, 時刻昇順）
-        self.asks: List[BookOrder] = []  # 売り（価格昇順, 時刻昇順）
+        self.bids: List[BookOrder] = []
+        self.asks: List[BookOrder] = []
         self.trades: List[TradeFill] = []
         self._seq: int = 0
         self.cancelled_count: int = 0
@@ -49,14 +47,12 @@ class OrderBook:
         bb, ba = self.best_bid(), self.best_ask()
         if bb is None or ba is None or (bb + ba) <= 0:
             return 0.0
-        mid = (bb + ba) / 2.0
-        return round((ba - bb) / mid * 10_000.0, 2)
+        return round((ba - bb) / ((bb + ba) / 2.0) * 10_000.0, 2)
 
     def imbalance(self, levels: int = 5) -> float:
-        bid_v = sum(bo.order.remaining_qty for bo in self.bids[:levels])
-        ask_v = sum(bo.order.remaining_qty for bo in self.asks[:levels])
-        denom = bid_v + ask_v
-        return round((bid_v - ask_v) / denom, 4) if denom > 0 else 0.0
+        bv = sum(bo.order.remaining_qty for bo in self.bids[:levels])
+        av = sum(bo.order.remaining_qty for bo in self.asks[:levels])
+        return round((bv - av) / (bv + av), 4) if (bv + av) > 0 else 0.0
 
     def cancel_order(self, order_id: str) -> bool:
         for book in (self.bids, self.asks):
@@ -68,16 +64,58 @@ class OrderBook:
                     return True
         return False
 
+    def mass_cancel_client(self, client_id: str) -> int:
+        """切断時一括取消（Cancel-on-Disconnect / Kill Switch 連携）。"""
+        removed = 0
+        for book in (self.bids, self.asks):
+            kept = []
+            for bo in book:
+                if bo.order.client_id == client_id:
+                    bo.order.status = OrderStatus.CANCELLED
+                    self.cancelled_count += 1
+                    removed += 1
+                else:
+                    kept.append(bo)
+            book[:] = kept
+        return removed
+
     def cancel_ratio(self) -> float:
         return self.cancelled_count / max(self.submitted_count, 1)
 
+    def queue_for_auction(self, order: Order) -> None:
+        """板寄せ（Pre-Open / Closing Auction）用に即時約定せず板へ登録します。"""
+        self._seq += 1
+        self.submitted_count += 1
+        (self.bids if order.side == Side.BUY else self.asks).append(BookOrder(order=order, seq=self._seq))
+        self._sort_books()
+
+    def solve_call_auction(self) -> Dict[str, object]:
+        """東証・NYSE方式の板寄せ（Call Auction）均衡価格を算出（約定数量最大化・不均衡最小化）。"""
+        candidate_prices = sorted({bo.order.price for bo in self.bids + self.asks})
+        if not candidate_prices:
+            return {"symbol": self.symbol, "clearing_price": None, "executable_volume": 0.0, "imbalance": 0.0}
+
+        best_p, best_vol, best_imb = None, -1.0, float("inf")
+        for p in candidate_prices:
+            buy_qty = sum(bo.order.remaining_qty for bo in self.bids if bo.order.price >= p)
+            sell_qty = sum(bo.order.remaining_qty for bo in self.asks if bo.order.price <= p)
+            exec_vol = min(buy_qty, sell_qty)
+            imb = abs(buy_qty - sell_qty)
+            if exec_vol > best_vol or (exec_vol == best_vol and imb < best_imb):
+                best_p, best_vol, best_imb = p, exec_vol, imb
+
+        return {
+            "symbol": self.symbol,
+            "clearing_price": best_p,
+            "executable_volume": round(max(best_vol, 0.0), 4),
+            "imbalance": round(best_imb if best_imb < float("inf") else 0.0, 4),
+        }
+
     def submit_order(self, order: Order) -> Tuple[Order, List[TradeFill]]:
-        """注文を板へ投入し、約定リストを返します。"""
         self.submitted_count += 1
         fills: List[TradeFill] = []
         opposite = self.asks if order.side == Side.BUY else self.bids
 
-        # FOK事前チェック（全量約定可能か）
         if order.order_type == OrderType.FOK:
             avail = 0.0
             for bo in opposite:
@@ -96,17 +134,12 @@ class OrderBook:
         i = 0
         total_notional = 0.0
         while order.remaining_qty > 1e-10 and i < len(opposite):
-            maker_bo = opposite[i]
-            maker = maker_bo.order
-
-            # 指値価格条件
+            maker = opposite[i].order
             if order.order_type != OrderType.MARKET:
                 if order.side == Side.BUY and order.price < maker.price:
                     break
                 if order.side == Side.SELL and order.price > maker.price:
                     break
-
-            # 自己約定防止（Self-Match Prevention）
             if self.self_match_prevention and maker.client_id == order.client_id:
                 self.smp_blocked_count += 1
                 i += 1
@@ -134,7 +167,6 @@ class OrderBook:
             )
             fills.append(fill)
             self.trades.append(fill)
-
             if maker.remaining_qty <= 1e-10:
                 opposite.pop(i)
             else:
@@ -151,19 +183,16 @@ class OrderBook:
         else:
             order.status = OrderStatus.PARTIALLY_FILLED if order.filled_qty > 0 else OrderStatus.NEW
             self._seq += 1
-            target = self.bids if order.side == Side.BUY else self.asks
-            target.append(BookOrder(order=order, seq=self._seq))
+            (self.bids if order.side == Side.BUY else self.asks).append(BookOrder(order=order, seq=self._seq))
             self._sort_books()
-
         return order, fills
 
     def depth(self, levels: int = 5) -> Dict[str, object]:
-        def aggregate(book: List[BookOrder]) -> List[Dict[str, float]]:
-            agg: Dict[float, float] = {}
+        def agg(book: List[BookOrder]) -> List[Dict[str, float]]:
+            m: Dict[float, float] = {}
             for bo in book:
-                agg[bo.order.price] = agg.get(bo.order.price, 0.0) + bo.order.remaining_qty
-            items = list(agg.items())
-            return [{"price": p, "quantity": round(q, 4)} for p, q in items[:levels]]
+                m[bo.order.price] = m.get(bo.order.price, 0.0) + bo.order.remaining_qty
+            return [{"price": p, "quantity": round(q, 4)} for p, q in list(m.items())[:levels]]
 
         return {
             "symbol": self.symbol,
@@ -172,24 +201,16 @@ class OrderBook:
             "mid_price": self.mid_price(),
             "spread_bps": self.spread_bps(),
             "imbalance": self.imbalance(levels),
-            "bids": aggregate(self.bids),
-            "asks": aggregate(self.asks),
+            "bids": agg(self.bids),
+            "asks": agg(self.asks),
             "cancel_ratio": round(self.cancel_ratio(), 4),
             "smp_blocked_count": self.smp_blocked_count,
         }
 
 
 def seed_demo_orderbook(symbol: str, ref_price: float, tick_size: float = 1.0, lot_size: float = 100.0) -> OrderBook:
-    """デモ・検証用の板を構築します。"""
     book = OrderBook(symbol=symbol, self_match_prevention=True)
     for lvl in range(1, 6):
-        bid_p = round(ref_price - lvl * tick_size, 4)
-        ask_p = round(ref_price + lvl * tick_size, 4)
-        qty = lot_size * (lvl * 2)
-        book.submit_order(
-            Order(f"SEED-B-{lvl}", f"MM-{lvl}", symbol, Side.BUY, OrderType.LIMIT, qty, bid_p)
-        )
-        book.submit_order(
-            Order(f"SEED-S-{lvl}", f"MM-{lvl}", symbol, Side.SELL, OrderType.LIMIT, qty, ask_p)
-        )
+        book.submit_order(Order(f"SEED-B-{lvl}", f"MM-{lvl}", symbol, Side.BUY, OrderType.LIMIT, lot_size * lvl * 2, round(ref_price - lvl * tick_size, 4)))
+        book.submit_order(Order(f"SEED-S-{lvl}", f"MM-{lvl}", symbol, Side.SELL, OrderType.LIMIT, lot_size * lvl * 2, round(ref_price + lvl * tick_size, 4)))
     return book
